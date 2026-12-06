@@ -34,7 +34,7 @@ A cena escolhe sozinha um de três níveis de qualidade:
 | --- | --- | --- |
 | `alta` | Computadores | Versão completa |
 | `leve` | Celulares, tablets e aparelhos fracos | Menor resolução, menos luzes, sombras simples, menos neve |
-| `projetor` | Navegadores de Smart TV/projetor (Samsung Tizen, LG webOS, Android TV...) e aparelhos muito fracos | Resolução de até ~720p, 30 fps fixos, sem sombras, sem pós-processamento, uma luz de preenchimento |
+| `projetor` | Navegadores de Smart TV/projetor (Samsung Tizen, LG webOS, Android TV...) e aparelhos muito fracos | Resolução de até ~720p, 30 fps fixos, sem sombras, sem pós-processamento, uma luz de preenchimento e enfeites fundidos em poucos objetos |
 
 Se a animação começar a travar, a cena também desce um nível automaticamente.
 

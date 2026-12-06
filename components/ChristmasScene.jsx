@@ -6,6 +6,7 @@ import { OrbitControls, Stars, Environment, Lightformer, PerformanceMonitor } fr
 import { EffectComposer, Bloom, Vignette, ToneMapping, Noise } from "@react-three/postprocessing";
 import { ToneMappingMode, BlendFunction } from "postprocessing";
 import * as THREE from "three";
+import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 
 // Níveis de qualidade:
 //  "alta"     -> computador (versão completa)
@@ -793,6 +794,8 @@ function makeBulbGlowTexture() {
 }
 
 function FairyLights({ strand = 1, custom = null }) {
+  const projector = useContext(ProjectorQuality);
+  const frameCount = useRef(0);
   const bulbsRef = useRef();
   const glowRef = useRef();
   const data = getTreeData();
@@ -837,6 +840,8 @@ function FairyLights({ strand = 1, custom = null }) {
 
   // cintilar suave: cada lâmpada oscila no seu próprio ritmo
   useFrame((state) => {
+    // no modo projetor o cintilar é atualizado em quadros alternados (metade do trabalho)
+    if (projector && frameCount.current++ % 2 === 1) return;
     const mesh = bulbsRef.current;
     const glow = glowRef.current;
     if (!mesh || !glow) return;
@@ -1830,6 +1835,105 @@ function Moon() {
   );
 }
 
+/* ---------- Fusão de peças estáticas (modo projetor) ---------- */
+
+// Junta todas as peças paradas (bolas, enfeites, laços, presentes...) em poucos objetos,
+// agrupando por tipo de material. Centenas de chamadas de desenho viram algumas dezenas,
+// o que faz muita diferença em placas de vídeo de TV/projetor.
+function MergeStatic({ enabled, children }) {
+  const ref = useRef();
+  const [merged, setMerged] = useState(null);
+
+  useLayoutEffect(() => {
+    if (!enabled || !ref.current) return;
+    const root = ref.current;
+    root.updateWorldMatrix(true, true);
+    const toRoot = new THREE.Matrix4().copy(root.matrixWorld).invert();
+    const buckets = new Map();
+    const local = new THREE.Matrix4();
+
+    root.traverse((obj) => {
+      if (!obj.isMesh || obj.isInstancedMesh || Array.isArray(obj.material)) return;
+      const m = obj.material;
+      const key = [
+        m.map ? m.map.uuid : "",
+        Math.round((m.metalness ?? 0) * 10),
+        Math.round((m.roughness ?? 1) * 10),
+        m.side,
+        m.transparent ? Math.round((m.opacity ?? 1) * 10) : "o",
+        m.toneMapped,
+        m.type === "MeshBasicMaterial" ? "basic" : "lit",
+      ].join("|");
+
+      let g = obj.geometry.clone();
+      for (const name of Object.keys(g.attributes)) {
+        if (!["position", "normal", "uv"].includes(name)) g.deleteAttribute(name);
+      }
+      if (!g.attributes.normal) g.computeVertexNormals();
+      if (!g.attributes.uv) {
+        g.setAttribute("uv", new THREE.Float32BufferAttribute(new Float32Array(g.attributes.position.count * 2), 2));
+      }
+      if (!g.index) {
+        const idx = new Uint32Array(g.attributes.position.count);
+        for (let i = 0; i < idx.length; i++) idx[i] = i;
+        g.setIndex(new THREE.BufferAttribute(idx, 1));
+      }
+      g.clearGroups();
+      local.multiplyMatrices(toRoot, obj.matrixWorld);
+      g.applyMatrix4(local);
+
+      // a cor do material vira cor por vértice, para várias cores dividirem o mesmo material
+      const color = m.color ? m.color : new THREE.Color(1, 1, 1);
+      const colors = new Float32Array(g.attributes.position.count * 3);
+      for (let i = 0; i < g.attributes.position.count; i++) color.toArray(colors, i * 3);
+      g.setAttribute("color", new THREE.BufferAttribute(colors, 3));
+
+      if (!buckets.has(key)) buckets.set(key, { material: m, geometries: [] });
+      buckets.get(key).geometries.push(g);
+    });
+
+    const meshes = [];
+    for (const { material: m, geometries } of buckets.values()) {
+      const geo = mergeGeometries(geometries, false);
+      if (!geo) continue;
+      const common = {
+        vertexColors: true,
+        map: m.map || null,
+        side: m.side,
+        transparent: m.transparent,
+        opacity: m.opacity,
+        toneMapped: m.toneMapped,
+      };
+      const mat =
+        m.type === "MeshBasicMaterial"
+          ? new THREE.MeshBasicMaterial(common)
+          : new THREE.MeshStandardMaterial({
+              ...common,
+              metalness: m.metalness ?? 0,
+              roughness: m.roughness ?? 0.6,
+            });
+      meshes.push(new THREE.Mesh(geo, mat));
+    }
+    setMerged(meshes);
+  }, [enabled]);
+
+  if (enabled && merged) {
+    return (
+      <group>
+        {merged.map((mesh, i) => (
+          <primitive key={i} object={mesh} />
+        ))}
+      </group>
+    );
+  }
+  // dispose={null}: as texturas das peças originais continuam em uso pelas peças fundidas
+  return (
+    <group ref={ref} dispose={null}>
+      {children}
+    </group>
+  );
+}
+
 /* ---------- Limitador de quadros ---------- */
 
 // Desenha a cena num ritmo fixo. 30 fps constantes ficam mais suaves numa TV ou
@@ -1935,18 +2039,20 @@ export default function ChristmasScene() {
           <Stars radius={90} depth={60} count={projector ? 1500 : low ? 2500 : 5000} factor={5} saturation={0.15} fade speed={0.4} />
 
           <group position={[0, -2.4, 0]}>
-            <Trunk />
             <Branches />
             <TopStar />
-            <Ornaments />
-            <Decorations />
-            <Bows />
+            <MergeStatic enabled={projector}>
+              <Trunk />
+              <Ornaments />
+              <Decorations />
+              <Bows />
+              <TreeSkirt />
+              <Presents />
+            </MergeStatic>
             <ExtraLights />
             <Reindeers />
             <FairyLights strand={1} />
             <FairyLights strand={2} />
-            <TreeSkirt />
-            <Presents />
             <Ground />
             {!projector && <SnowGlitter key={low ? "g-low" : "g-high"} count={low ? 500 : 1400} />}
             <Snow key={tier + "-s1"} count={projector ? 450 : low ? 800 : 2000} size={projector ? 0.07 : 0.06} seed={7} />
