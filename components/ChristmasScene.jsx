@@ -1,25 +1,38 @@
 "use client";
 
 import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { Canvas, useFrame } from "@react-three/fiber";
+import { Canvas, useFrame, useThree } from "@react-three/fiber";
 import { OrbitControls, Stars, Environment, Lightformer, PerformanceMonitor } from "@react-three/drei";
 import { EffectComposer, Bloom, Vignette, ToneMapping, Noise } from "@react-three/postprocessing";
 import { ToneMappingMode, BlendFunction } from "postprocessing";
 import * as THREE from "three";
 
-// Modo leve: ligado em celulares/aparelhos fracos ou quando a animação começa a travar
-const LowQuality = createContext(false);
+// Níveis de qualidade:
+//  "alta"     -> computador (versão completa)
+//  "leve"     -> celulares e aparelhos fracos
+//  "projetor" -> navegadores de TV/projetor e compartilhamento de tela (o mais leve, 30 fps fixos)
+const LowQuality = createContext(false); // true nos níveis "leve" e "projetor"
+const ProjectorQuality = createContext(false); // true só no nível "projetor"
 
-function detectLowEndDevice() {
-  if (typeof window === "undefined") return false;
-  const params = new URLSearchParams(window.location.search);
-  if (params.get("qualidade") === "alta") return false;
-  if (params.get("qualidade") === "leve") return true;
+function detectQualityTier() {
+  if (typeof window === "undefined") return "alta";
+  const q = new URLSearchParams(window.location.search).get("qualidade");
+  if (q === "alta") return "alta";
+  if (q === "leve") return "leve";
+  if (q === "projetor" || q === "tv" || q === "minima") return "projetor";
+
+  // navegadores de Smart TV e projetores (Samsung Tizen, LG webOS, Android TV, etc.)
+  const ua = navigator.userAgent || "";
+  if (/Tizen|SMART-TV|SmartTV|SMARTTV|Web0S|webOS|NetCast|HbbTV|BRAVIA|AFT[A-Z]|Android TV|GoogleTV|CrKey|VIDAA|Roku/i.test(ua)) {
+    return "projetor";
+  }
+
   const coarse = window.matchMedia?.("(pointer: coarse)").matches;
   const smallTouch = navigator.maxTouchPoints > 0 && Math.min(window.innerWidth, window.innerHeight) < 900;
   const fewCores = (navigator.hardwareConcurrency || 8) <= 4;
   const lowMemory = (navigator.deviceMemory || 8) <= 4;
-  return Boolean(coarse || smallTouch || fewCores || lowMemory);
+  if ((navigator.hardwareConcurrency || 8) <= 2 || (navigator.deviceMemory || 8) <= 2) return "projetor";
+  return coarse || smallTouch || fewCores || lowMemory ? "leve" : "alta";
 }
 
 // Gerador pseudoaleatório com semente, para a árvore ficar igual a cada carregamento
@@ -515,10 +528,11 @@ function Branches() {
   const instances = useMemo(() => getTreeData().fronds, []);
 
   // Material das agulhas
+  const projector = useContext(ProjectorQuality);
   const material = useMemo(() => {
     const mat = new THREE.MeshStandardMaterial({
       map: texture,
-      bumpMap: texture,
+      bumpMap: projector ? null : texture,
       bumpScale: 2,
       alphaTest: 0.5,
       side: THREE.DoubleSide,
@@ -526,7 +540,7 @@ function Branches() {
       metalness: 0,
     });
     return mat;
-  }, [texture]);
+  }, [texture, projector]);
 
   useLayoutEffect(() => {
     const mesh = ref.current;
@@ -1816,25 +1830,59 @@ function Moon() {
   );
 }
 
+/* ---------- Limitador de quadros ---------- */
+
+// Desenha a cena num ritmo fixo. 30 fps constantes ficam mais suaves numa TV ou
+// numa transmissão de tela do que uma taxa alta que oscila e perde quadros.
+function FrameLimiter({ fps = 30 }) {
+  const invalidate = useThree((state) => state.invalidate);
+  useEffect(() => {
+    let raf;
+    let last = 0;
+    const interval = 1000 / fps;
+    const loop = (now) => {
+      raf = requestAnimationFrame(loop);
+      if (now - last >= interval - 1) {
+        last = now;
+        invalidate();
+      }
+    };
+    raf = requestAnimationFrame(loop);
+    return () => cancelAnimationFrame(raf);
+  }, [fps, invalidate]);
+  return null;
+}
+
 /* ---------- Cena ---------- */
 
 export default function ChristmasScene() {
   // null = ainda detectando (evita desenhar a versão pesada antes de saber o aparelho)
-  const [low, setLow] = useState(null);
-  useEffect(() => setLow(detectLowEndDevice()), []);
-  if (low === null) return <div className="scene" />;
+  const [tier, setTier] = useState(null);
+  useEffect(() => setTier(detectQualityTier()), []);
+  if (tier === null) return <div className="scene" />;
+
+  const low = tier !== "alta";
+  const projector = tier === "projetor";
+  // no projetor desenha em no máximo ~720p e deixa a tela ampliar (bem mais leve em TVs 1080p/4K)
+  const projectorDpr = typeof window !== "undefined" ? Math.min(1, 1280 / window.innerWidth) : 1;
 
   return (
     <LowQuality.Provider value={low}>
+      <ProjectorQuality.Provider value={projector}>
       <div className="scene">
         <Canvas
-          shadows={low ? true : "soft"}
+          key={projector ? "canvas-projector" : "canvas"}
+          shadows={projector ? false : low ? true : "soft"}
+          frameloop={projector ? "demand" : "always"}
           camera={{ position: [6, 4, 8], fov: 42, far: 500 }}
-          dpr={low ? [1, 1.25] : [1, 2]}
-          gl={{ antialias: false, powerPreference: "high-performance" }}
+          dpr={projector ? projectorDpr : low ? [1, 1.25] : [1, 2]}
+          gl={{ antialias: projector, powerPreference: "high-performance" }}
         >
-          {/* se a taxa de quadros cair, troca para o modo leve automaticamente */}
-          {!low && <PerformanceMonitor onDecline={() => setLow(true)} />}
+          {projector && <FrameLimiter fps={30} />}
+
+          {/* se a taxa de quadros cair, desce um nível automaticamente */}
+          {tier === "alta" && <PerformanceMonitor onDecline={() => setTier("leve")} />}
+          {tier === "leve" && <PerformanceMonitor onDecline={() => setTier("projetor")} />}
 
           <color attach="background" args={["#060a1a"]} />
           <SkyDome />
@@ -1842,19 +1890,19 @@ export default function ChristmasScene() {
           <fog attach="fog" args={["#060a1a", 14, 38]} />
 
           {/* reflexos gerados localmente (sem baixar HDR) para as bolas e a estrela */}
-          <Environment resolution={low ? 128 : 256}>
+          <Environment resolution={projector ? 64 : low ? 128 : 256}>
             <Lightformer intensity={2} color="#ffd9a0" position={[0, 4, 5]} scale={[6, 3, 1]} />
             <Lightformer intensity={1} color="#9fb4ff" position={[-5, 3, -3]} scale={[4, 4, 1]} />
             <Lightformer intensity={0.8} color="#ffffff" position={[5, 6, -2]} scale={[3, 3, 1]} />
           </Environment>
 
-          <hemisphereLight args={["#a9b8ff", "#2a2233", low ? 0.45 : 0.35]} />
+          <hemisphereLight args={["#a9b8ff", "#2a2233", projector ? 0.6 : low ? 0.45 : 0.35]} />
           <directionalLight
             key={low ? "dir-low" : "dir-high"}
             position={[4, 9, 5]}
             intensity={0.9}
             color="#c9d4ff"
-            castShadow
+            castShadow={!projector}
             shadow-mapSize-width={low ? 1024 : 2048}
             shadow-mapSize-height={low ? 1024 : 2048}
             shadow-camera-left={-6}
@@ -1865,7 +1913,9 @@ export default function ChristmasScene() {
           />
 
           {/* brilho quente do pisca-pisca sobre a árvore */}
-          {low ? (
+          {projector ? (
+            <pointLight position={[0, 2.4, 3]} intensity={18} distance={9} color="#ffb565" />
+          ) : low ? (
             <>
               <pointLight position={[0, 2.2, 2.6]} intensity={14} distance={8} color="#ffb565" />
               <pointLight position={[0, 2.6, -2.6]} intensity={8} distance={7} color="#ffb565" />
@@ -1882,7 +1932,7 @@ export default function ChristmasScene() {
             </>
           )}
 
-          <Stars radius={90} depth={60} count={low ? 2500 : 5000} factor={5} saturation={0.15} fade speed={0.4} />
+          <Stars radius={90} depth={60} count={projector ? 1500 : low ? 2500 : 5000} factor={5} saturation={0.15} fade speed={0.4} />
 
           <group position={[0, -2.4, 0]}>
             <Trunk />
@@ -1898,9 +1948,9 @@ export default function ChristmasScene() {
             <TreeSkirt />
             <Presents />
             <Ground />
-            <SnowGlitter key={low ? "g-low" : "g-high"} count={low ? 500 : 1400} />
-            <Snow key={low ? "s1-low" : "s1-high"} count={low ? 800 : 2000} size={0.06} seed={7} />
-            <Snow key={low ? "s2-low" : "s2-high"} count={low ? 180 : 450} size={0.13} seed={8} speed={1.4} />
+            {!projector && <SnowGlitter key={low ? "g-low" : "g-high"} count={low ? 500 : 1400} />}
+            <Snow key={tier + "-s1"} count={projector ? 450 : low ? 800 : 2000} size={projector ? 0.07 : 0.06} seed={7} />
+            <Snow key={tier + "-s2"} count={projector ? 90 : low ? 180 : 450} size={0.13} seed={8} speed={1.4} />
           </group>
 
           <OrbitControls
@@ -1915,7 +1965,7 @@ export default function ChristmasScene() {
           />
 
           {/* acabamento de câmera: brilho real das luzes, vinheta e granulação sutil */}
-          {low ? (
+          {projector ? null : low ? (
             <EffectComposer key="fx-low" multisampling={0}>
               <Bloom mipmapBlur luminanceThreshold={1} luminanceSmoothing={0.25} intensity={1} radius={0.6} resolutionScale={0.5} />
               <Vignette offset={0.3} darkness={0.55} />
@@ -1931,6 +1981,7 @@ export default function ChristmasScene() {
           )}
         </Canvas>
       </div>
+      </ProjectorQuality.Provider>
     </LowQuality.Provider>
   );
 }

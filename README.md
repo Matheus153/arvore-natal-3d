@@ -26,14 +26,20 @@ npm run dev
 
 Acesse [http://localhost:3000](http://localhost:3000).
 
-## Desempenho em celulares
+## Desempenho em celulares, TVs e projetores
 
-Em celulares e aparelhos mais fracos a cena entra automaticamente em **modo leve** (menor resolução, menos luzes, sombras mais simples e menos flocos de neve). Se a taxa de quadros cair em qualquer aparelho, o modo leve também é ativado sozinho.
+A cena escolhe sozinha um de três níveis de qualidade:
 
-Para forçar um modo, use na URL:
+| Nível | Quando é usado | O que muda |
+| --- | --- | --- |
+| `alta` | Computadores | Versão completa |
+| `leve` | Celulares, tablets e aparelhos fracos | Menor resolução, menos luzes, sombras simples, menos neve |
+| `projetor` | Navegadores de Smart TV/projetor (Samsung Tizen, LG webOS, Android TV...) e aparelhos muito fracos | Resolução de até ~720p, 30 fps fixos, sem sombras, sem pós-processamento, uma luz de preenchimento |
 
-- `?qualidade=leve`
-- `?qualidade=alta`
+Se a animação começar a travar, a cena também desce um nível automaticamente.
+
+Para forçar um nível, use na URL `?qualidade=alta`, `?qualidade=leve` ou `?qualidade=projetor`.
+Ao **compartilhar a tela** do computador num projetor ou TV, abra com `?qualidade=projetor`: a transmissão fica bem mais fluida.
 
 ## Deploy na Vercel
 
