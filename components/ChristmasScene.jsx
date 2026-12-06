@@ -2,7 +2,7 @@
 
 import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Canvas, useFrame, useThree } from "@react-three/fiber";
-import { OrbitControls, Stars, Environment, Lightformer, PerformanceMonitor } from "@react-three/drei";
+import { OrbitControls, Stars, Environment, Lightformer, PerformanceMonitor, Preload } from "@react-three/drei";
 import { EffectComposer, Bloom, Vignette, ToneMapping, Noise } from "@react-three/postprocessing";
 import { ToneMappingMode, BlendFunction } from "postprocessing";
 import * as THREE from "three";
@@ -57,6 +57,25 @@ function radiusAt(y) {
 }
 
 const ORNAMENT_COLORS = ["#b3121b", "#d4a017", "#8e0e14", "#e0b84a", "#c41e3a", "#c9a227", "#c0c0c0"];
+
+/* ---------- Relógio estável da animação ---------- */
+
+// O tempo de cada quadro medido pelo navegador oscila alguns milissegundos (ainda mais em TVs).
+// Aqui o passo de tempo é "encaixado" em múltiplos do intervalo real da tela (ex.: 16,7 ms a 60 Hz):
+// os movimentos ficam uniformes e, se um quadro for perdido, o seguinte compensa exatamente.
+const steady = { key: -1, delta: 1 / 60, time: 0, base: 1 / 60 };
+function steadyStep(state, delta) {
+  const key = state.clock.elapsedTime;
+  if (key !== steady.key) {
+    steady.key = key;
+    // acompanha o intervalo real da tela (60 Hz, 120 Hz...) ignorando quadros atrasados
+    if (delta > 0.002 && delta < steady.base * 1.5) steady.base = steady.base * 0.95 + delta * 0.05;
+    const frames = Math.min(6, Math.max(1, Math.round(delta / steady.base)));
+    steady.delta = frames * steady.base;
+    steady.time += steady.delta;
+  }
+  return steady;
+}
 
 /* ---------- Galhos: ramos de pinheiro com textura de agulhas ---------- */
 
@@ -643,8 +662,8 @@ function TopStar() {
   const starGeo = useMemo(() => makeStarGeometry(), []);
   const glowTex = useMemo(() => makeGlowTexture(), []);
 
-  useFrame((state) => {
-    const t = state.clock.elapsedTime;
+  useFrame((state, delta) => {
+    const t = steadyStep(state, delta).time;
     if (starRef.current) {
       starRef.current.rotation.y = t * 0.2;
       starRef.current.material.emissiveIntensity = 0.55 + Math.sin(t * 2) * 0.15;
@@ -840,7 +859,7 @@ function FairyLights({ strand = 1, custom = null }) {
   }, [lights, baseColors]);
 
   // cintilar suave: cada lâmpada oscila no seu próprio ritmo
-  useFrame((state) => {
+  useFrame((state, delta) => {
     // no modo projetor atualiza metade das lâmpadas por quadro, alternando entre pares e ímpares:
     // o trabalho fica igual em todos os quadros (sem quadro pesado seguido de quadro leve)
     const start = projector ? frameCount.current++ % 2 : 0;
@@ -848,7 +867,7 @@ function FairyLights({ strand = 1, custom = null }) {
     const mesh = bulbsRef.current;
     const glow = glowRef.current;
     if (!mesh || !glow) return;
-    const t = state.clock.elapsedTime;
+    const t = steadyStep(state, delta).time;
     const colors = glow.geometry.attributes.color.array;
     for (let i = start; i < count; i += step) {
       const ph = lights[i].phase;
@@ -1281,9 +1300,9 @@ function LitReindeer({ position, rotation = 0, scale = 1, headDown = false }) {
     return { geometries, bulbPositions, bulbColors };
   }, [headDown]);
 
-  useFrame((state) => {
+  useFrame((state, delta) => {
     if (!glowRef.current) return;
-    const t = state.clock.elapsedTime;
+    const t = steadyStep(state, delta).time;
     const arr = glowRef.current.geometry.attributes.color.array;
     const n = arr.length / 3;
     for (let i = 0; i < n; i++) {
@@ -1643,9 +1662,9 @@ function SnowGlitter({ count = 1400 }) {
     return { positions, colors, phases };
   }, [count]);
 
-  useFrame((state) => {
+  useFrame((state, delta) => {
     if (!ref.current) return;
-    const t = state.clock.elapsedTime;
+    const t = steadyStep(state, delta).time;
     const arr = ref.current.geometry.attributes.color.array;
     for (let i = 0; i < count; i++) {
       const k = Math.max(0, Math.sin(t * 1.3 + phases[i] * 3)) ** 8;
@@ -1710,8 +1729,9 @@ function Snow({ count = 2200, size = 0.08, seed = 7, speed = 1 }) {
   useFrame((state, delta) => {
     if (!ref.current) return;
     const arr = ref.current.geometry.attributes.position.array;
-    const t = state.clock.elapsedTime;
-    const dt = Math.min(delta, 0.05);
+    const st = steadyStep(state, delta);
+    const t = st.time;
+    const dt = Math.min(st.delta, 0.05);
     const f = dt * 60; // equivalente a "um quadro a 60 fps"
     for (let i = 0; i < count; i++) {
       arr[i * 3 + 1] -= speeds[i] * dt;
@@ -1965,7 +1985,7 @@ function AutoOrbit({ speed = 0.1 }) {
   useFrame((state, delta) => {
     if (!controls || dragging.current) return;
     // mesma velocidade do autoRotate do OrbitControls: uma volta a cada 60/speed segundos
-    const angle = ((2 * Math.PI) / 60) * speed * Math.min(delta, 0.1);
+    const angle = ((2 * Math.PI) / 60) * speed * Math.min(steadyStep(state, delta).delta, 0.1);
     const cam = state.camera;
     offset.copy(cam.position).sub(controls.target).applyAxisAngle(axis, angle);
     cam.position.copy(controls.target).add(offset);
@@ -2124,6 +2144,9 @@ export default function ChristmasScene() {
             target={[0, 0.4, 0]}
           />
           <AutoOrbit speed={0.1} />
+
+          {/* prepara todos os materiais e texturas no carregamento, e não quando aparecem pela primeira vez */}
+          <Preload all />
 
           {/* acabamento de câmera: brilho real das luzes, vinheta e granulação sutil */}
           {projector ? null : low ? (
