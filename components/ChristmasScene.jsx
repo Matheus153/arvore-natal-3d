@@ -11,7 +11,8 @@ import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js
 // Níveis de qualidade:
 //  "alta"     -> computador (versão completa)
 //  "leve"     -> celulares e aparelhos fracos
-//  "projetor" -> navegadores de TV/projetor e compartilhamento de tela (o mais leve, 30 fps fixos)
+//  "projetor" -> navegadores de TV/projetor (o mais leve)
+//  "transmissao" -> espelhar a tela do computador num projetor/TV: 30 fps travados e menos partículas
 const LowQuality = createContext(false); // true nos níveis "leve" e "projetor"
 const ProjectorQuality = createContext(false); // true só no nível "projetor"
 
@@ -21,6 +22,7 @@ function detectQualityTier() {
   if (q === "alta") return "alta";
   if (q === "leve") return "leve";
   if (q === "projetor" || q === "tv" || q === "minima") return "projetor";
+  if (q === "transmissao" || q === "espelhamento") return "transmissao";
 
   // navegadores de Smart TV e projetores (Samsung Tizen, LG webOS, Android TV, etc.)
   const ua = navigator.userAgent || "";
@@ -1991,6 +1993,30 @@ function MergeStatic({ enabled, children }) {
   );
 }
 
+/* ---------- Trava de quadros para espelhamento ---------- */
+
+// Desenha exatamente 1 de cada 2 quadros da tela (30 fps numa tela de 60 Hz).
+// O espelhamento sem fio transmite ~30 fps: com o mesmo ritmo, ele não descarta quadros
+// de forma irregular e o movimento chega uniforme ao projetor.
+function FrameLock({ fps = 30 }) {
+  const advance = useThree((state) => state.advance);
+  useEffect(() => {
+    let raf;
+    let last = 0;
+    const interval = 1000 / fps;
+    const loop = (now) => {
+      raf = requestAnimationFrame(loop);
+      if (now - last >= interval - 2) {
+        last = now;
+        advance(now);
+      }
+    };
+    raf = requestAnimationFrame(loop);
+    return () => cancelAnimationFrame(raf);
+  }, [fps, advance]);
+  return null;
+}
+
 /* ---------- Rotação automática suave ---------- */
 
 // Gira a câmera em volta da árvore pelo tempo decorrido, não por quadro desenhado:
@@ -2053,7 +2079,9 @@ export default function ChristmasScene() {
   if (tier === null) return <div className="scene" />;
 
   const low = tier !== "alta";
-  const projector = tier === "projetor";
+  const streaming = tier === "transmissao";
+  // a transmissão usa as mesmas simplificações do projetor (o computador desenha, o vídeo é que pesa)
+  const projector = tier === "projetor" || streaming;
   // no projetor desenha em no máximo ~960x540 e deixa a tela ampliar: a projeção já suaviza a imagem
   const projectorDpr = typeof window !== "undefined" ? Math.min(1, 960 / window.innerWidth) : 1;
   const showFps = typeof window !== "undefined" && new URLSearchParams(window.location.search).has("fps");
@@ -2082,12 +2110,14 @@ export default function ChristmasScene() {
           </div>
         )}
         <Canvas
-          key={projector ? "canvas-projector" : "canvas"}
+          key={streaming ? "canvas-stream" : projector ? "canvas-projector" : "canvas"}
+          frameloop={streaming ? "never" : "always"}
           shadows={projector ? false : low ? true : "soft"}
           camera={{ position: [6, 4, 8], fov: 42, far: 500 }}
-          dpr={projector ? projectorDpr : low ? [1, 1.25] : [1, 2]}
+          dpr={streaming ? 1 : projector ? projectorDpr : low ? [1, 1.25] : [1, 2]}
           gl={{ antialias: projector, powerPreference: "high-performance" }}
         >
+          {streaming && <FrameLock fps={30} />}
           {showFps && <FpsProbe tier={tier} />}
 
           {/* se a taxa de quadros cair, desce um nível automaticamente */}
@@ -2161,8 +2191,8 @@ export default function ChristmasScene() {
             <FairyLights strand={2} />
             <Ground />
             {!projector && <SnowGlitter key={low ? "g-low" : "g-high"} count={low ? 500 : 1400} />}
-            <Snow key={tier + "-s1"} count={projector ? 450 : low ? 800 : 2000} size={projector ? 0.07 : 0.06} seed={7} />
-            <Snow key={tier + "-s2"} count={projector ? 90 : low ? 180 : 450} size={0.13} seed={8} speed={1.4} />
+            <Snow key={tier + "-s1"} count={streaming ? 220 : projector ? 450 : low ? 800 : 2000} size={streaming ? 0.09 : projector ? 0.07 : 0.06} seed={7} />
+            <Snow key={tier + "-s2"} count={streaming ? 40 : projector ? 90 : low ? 180 : 450} size={0.13} seed={8} speed={1.4} />
           </group>
 
           <OrbitControls

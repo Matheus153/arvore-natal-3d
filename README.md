@@ -34,6 +34,7 @@ A cena escolhe sozinha um de três níveis de qualidade:
 | --- | --- | --- |
 | `alta` | Computadores | Versão completa |
 | `leve` | Celulares, tablets e aparelhos fracos | Menor resolução, menos luzes, sombras simples, menos neve |
+| `transmissao` | Só pela URL: ao espelhar a tela do computador num projetor/TV | Igual ao projetor, com 30 fps travados (o ritmo do espelhamento) e menos flocos de neve |
 | `projetor` | Navegadores de Smart TV/projetor (Samsung Tizen, LG webOS, Android TV...) e aparelhos muito fracos | Resolução de até ~960×540, geometria simplificada, sem sombras, sem pós-processamento, uma luz de preenchimento e enfeites fundidos em poucos objetos |
 
 Se a animação começar a travar, a cena também desce um nível automaticamente.
@@ -41,7 +42,7 @@ Se a animação começar a travar, a cena também desce um nível automaticament
 Para forçar um nível, use na URL `?qualidade=alta`, `?qualidade=leve` ou `?qualidade=projetor`.
 Para ver a taxa de quadros na tela, acrescente `?fps` (por exemplo `?qualidade=projetor&fps`).
 
-Ao **compartilhar a tela** do computador num projetor ou TV, abra com `?qualidade=projetor`: a transmissão fica bem mais fluida.
+Ao **espelhar a tela** do computador num projetor ou TV, abra com `?qualidade=transmissao`. Melhor ainda: abra o site direto no navegador do projetor, ou use cabo HDMI.
 
 ## Deploy na Vercel
 
