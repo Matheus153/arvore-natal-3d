@@ -841,14 +841,16 @@ function FairyLights({ strand = 1, custom = null }) {
 
   // cintilar suave: cada lâmpada oscila no seu próprio ritmo
   useFrame((state) => {
-    // no modo projetor o cintilar é atualizado em quadros alternados (metade do trabalho)
-    if (projector && frameCount.current++ % 2 === 1) return;
+    // no modo projetor atualiza metade das lâmpadas por quadro, alternando entre pares e ímpares:
+    // o trabalho fica igual em todos os quadros (sem quadro pesado seguido de quadro leve)
+    const start = projector ? frameCount.current++ % 2 : 0;
+    const step = projector ? 2 : 1;
     const mesh = bulbsRef.current;
     const glow = glowRef.current;
     if (!mesh || !glow) return;
     const t = state.clock.elapsedTime;
     const colors = glow.geometry.attributes.color.array;
-    for (let i = 0; i < count; i++) {
+    for (let i = start; i < count; i += step) {
       const ph = lights[i].phase;
       let k;
       if (mode === "chase") {
@@ -1709,11 +1711,13 @@ function Snow({ count = 2200, size = 0.08, seed = 7, speed = 1 }) {
     if (!ref.current) return;
     const arr = ref.current.geometry.attributes.position.array;
     const t = state.clock.elapsedTime;
+    const dt = Math.min(delta, 0.05);
+    const f = dt * 60; // equivalente a "um quadro a 60 fps"
     for (let i = 0; i < count; i++) {
-      arr[i * 3 + 1] -= speeds[i] * delta;
+      arr[i * 3 + 1] -= speeds[i] * dt;
       // balanço do floco + leve vento constante
-      arr[i * 3] += Math.sin(t * 0.8 + i) * 0.0025 + delta * 0.12;
-      arr[i * 3 + 2] += Math.cos(t * 0.6 + i * 1.3) * 0.0018;
+      arr[i * 3] += Math.sin(t * 0.8 + i) * 0.0025 * f + dt * 0.12;
+      arr[i * 3 + 2] += Math.cos(t * 0.6 + i * 1.3) * 0.0018 * f;
       if (arr[i * 3] > 13) arr[i * 3] -= 26;
       if (arr[i * 3 + 1] < 0) arr[i * 3 + 1] = 14;
     }
@@ -1936,26 +1940,37 @@ function MergeStatic({ enabled, children }) {
   );
 }
 
-/* ---------- Limitador de quadros ---------- */
+/* ---------- Rotação automática suave ---------- */
 
-// Desenha a cena num ritmo fixo. 30 fps constantes ficam mais suaves numa TV ou
-// numa transmissão de tela do que uma taxa alta que oscila e perde quadros.
-function FrameLimiter({ fps = 30 }) {
-  const invalidate = useThree((state) => state.invalidate);
+// Gira a câmera em volta da árvore pelo tempo decorrido, não por quadro desenhado:
+// se um quadro atrasar, o próximo compensa e o movimento continua uniforme.
+function AutoOrbit({ speed = 0.1 }) {
+  const controls = useThree((state) => state.controls);
+  const dragging = useRef(false);
+  const axis = useMemo(() => new THREE.Vector3(0, 1, 0), []);
+  const offset = useMemo(() => new THREE.Vector3(), []);
+
   useEffect(() => {
-    let raf;
-    let last = 0;
-    const interval = 1000 / fps;
-    const loop = (now) => {
-      raf = requestAnimationFrame(loop);
-      if (now - last >= interval - 1) {
-        last = now;
-        invalidate();
-      }
+    if (!controls) return;
+    const onStart = () => (dragging.current = true);
+    const onEnd = () => (dragging.current = false);
+    controls.addEventListener("start", onStart);
+    controls.addEventListener("end", onEnd);
+    return () => {
+      controls.removeEventListener("start", onStart);
+      controls.removeEventListener("end", onEnd);
     };
-    raf = requestAnimationFrame(loop);
-    return () => cancelAnimationFrame(raf);
-  }, [fps, invalidate]);
+  }, [controls]);
+
+  useFrame((state, delta) => {
+    if (!controls || dragging.current) return;
+    // mesma velocidade do autoRotate do OrbitControls: uma volta a cada 60/speed segundos
+    const angle = ((2 * Math.PI) / 60) * speed * Math.min(delta, 0.1);
+    const cam = state.camera;
+    offset.copy(cam.position).sub(controls.target).applyAxisAngle(axis, angle);
+    cam.position.copy(controls.target).add(offset);
+    controls.update();
+  });
   return null;
 }
 
@@ -2018,12 +2033,10 @@ export default function ChristmasScene() {
         <Canvas
           key={projector ? "canvas-projector" : "canvas"}
           shadows={projector ? false : low ? true : "soft"}
-          frameloop={projector ? "demand" : "always"}
           camera={{ position: [6, 4, 8], fov: 42, far: 500 }}
           dpr={projector ? projectorDpr : low ? [1, 1.25] : [1, 2]}
           gl={{ antialias: projector, powerPreference: "high-performance" }}
         >
-          {projector && <FrameLimiter fps={30} />}
           {showFps && <FpsProbe tier={tier} />}
 
           {/* se a taxa de quadros cair, desce um nível automaticamente */}
@@ -2102,15 +2115,15 @@ export default function ChristmasScene() {
           </group>
 
           <OrbitControls
+            makeDefault
             enablePan={false}
-            autoRotate
-            autoRotateSpeed={0.1}
             minDistance={5}
             maxDistance={18}
             minPolarAngle={Math.PI / 6}
             maxPolarAngle={Math.PI / 2.1}
             target={[0, 0.4, 0]}
           />
+          <AutoOrbit speed={0.1} />
 
           {/* acabamento de câmera: brilho real das luzes, vinheta e granulação sutil */}
           {projector ? null : low ? (
