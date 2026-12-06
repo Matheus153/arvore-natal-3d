@@ -1711,54 +1711,85 @@ function makeRoundTexture() {
 }
 
 function Snow({ count = 2200, size = 0.08, seed = 7, speed = 1 }) {
-  const ref = useRef();
+  // A queda é calculada na placa de vídeo a partir do tempo: nenhum dado é reenviado por quadro,
+  // só o relógio. Por isso o movimento fica contínuo mesmo em aparelhos fracos.
   const flakeTex = useMemo(() => makeRoundTexture(), []);
-  const { positions, speeds } = useMemo(() => {
+  const HEIGHT = 14;
+  const SPAN = 26;
+
+  const geometry = useMemo(() => {
     const rand = seededRandom(seed);
     const positions = new Float32Array(count * 3);
     const speeds = new Float32Array(count);
+    const seeds = new Float32Array(count);
     for (let i = 0; i < count; i++) {
-      positions[i * 3] = (rand() - 0.5) * 26;
-      positions[i * 3 + 1] = rand() * 14;
-      positions[i * 3 + 2] = (rand() - 0.5) * 26;
+      positions[i * 3] = (rand() - 0.5) * SPAN;
+      positions[i * 3 + 1] = rand() * HEIGHT;
+      positions[i * 3 + 2] = (rand() - 0.5) * SPAN;
       speeds[i] = (0.25 + rand() * 0.5) * speed;
+      seeds[i] = rand() * 100;
     }
-    return { positions, speeds };
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute("position", new THREE.BufferAttribute(positions, 3));
+    geo.setAttribute("aSpeed", new THREE.BufferAttribute(speeds, 1));
+    geo.setAttribute("aSeed", new THREE.BufferAttribute(seeds, 1));
+    return geo;
   }, [count, seed, speed]);
 
+  const material = useMemo(
+    () =>
+      new THREE.ShaderMaterial({
+        transparent: true,
+        depthWrite: false,
+        uniforms: {
+          uTime: { value: 0 },
+          uSize: { value: size },
+          uScale: { value: 500 },
+          uMap: { value: flakeTex },
+          uHeight: { value: HEIGHT },
+          uSpan: { value: SPAN },
+          uWind: { value: 0.12 },
+        },
+        vertexShader: `
+          attribute float aSpeed;
+          attribute float aSeed;
+          uniform float uTime, uSize, uScale, uHeight, uSpan, uWind;
+          varying float vAlpha;
+          void main() {
+            // queda contínua com retorno ao topo
+            float y = mod(position.y - aSpeed * uTime, uHeight);
+            // vento constante + balanço suave de cada floco
+            float x = position.x + uWind * uTime - cos(uTime * 0.8 + aSeed) * 0.19;
+            x = mod(x + uSpan * 0.5, uSpan) - uSpan * 0.5;
+            float z = position.z + sin(uTime * 0.6 + aSeed * 1.3) * 0.12;
+            vec4 mv = modelViewMatrix * vec4(x, y, z, 1.0);
+            gl_Position = projectionMatrix * mv;
+            gl_PointSize = uSize * (uScale / -mv.z);
+            // aparece e some suavemente nas pontas da queda (sem "piscar")
+            vAlpha = smoothstep(0.0, 0.5, y) * (1.0 - smoothstep(uHeight - 1.5, uHeight, y));
+          }
+        `,
+        fragmentShader: `
+          uniform sampler2D uMap;
+          varying float vAlpha;
+          void main() {
+            float a = texture2D(uMap, gl_PointCoord).a * 0.9 * vAlpha;
+            if (a < 0.01) discard;
+            gl_FragColor = vec4(1.0, 1.0, 1.0, a);
+          }
+        `,
+      }),
+    [flakeTex, size]
+  );
+
   useFrame((state, delta) => {
-    if (!ref.current) return;
-    const arr = ref.current.geometry.attributes.position.array;
     const st = steadyStep(state, delta);
-    const t = st.time;
-    const dt = Math.min(st.delta, 0.05);
-    const f = dt * 60; // equivalente a "um quadro a 60 fps"
-    for (let i = 0; i < count; i++) {
-      arr[i * 3 + 1] -= speeds[i] * dt;
-      // balanço do floco + leve vento constante
-      arr[i * 3] += Math.sin(t * 0.8 + i) * 0.0025 * f + dt * 0.12;
-      arr[i * 3 + 2] += Math.cos(t * 0.6 + i * 1.3) * 0.0018 * f;
-      if (arr[i * 3] > 13) arr[i * 3] -= 26;
-      if (arr[i * 3 + 1] < 0) arr[i * 3 + 1] = 14;
-    }
-    ref.current.geometry.attributes.position.needsUpdate = true;
+    material.uniforms.uTime.value = st.time;
+    // mesma escala de tamanho que o three.js usa para pontos (metade da altura em pixels)
+    material.uniforms.uScale.value = state.size.height * state.viewport.dpr * 0.5;
   });
 
-  return (
-    <points ref={ref}>
-      <bufferGeometry>
-        <bufferAttribute attach="attributes-position" args={[positions, 3]} />
-      </bufferGeometry>
-      <pointsMaterial
-        map={flakeTex}
-        color="#ffffff"
-        size={size}
-        transparent
-        opacity={0.9}
-        depthWrite={false}
-      />
-    </points>
-  );
+  return <points geometry={geometry} material={material} frustumCulled={false} />;
 }
 
 /* ---------- Céu noturno em degradê e lua ---------- */
