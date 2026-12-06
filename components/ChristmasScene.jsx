@@ -128,8 +128,8 @@ function makeFrondTexture() {
 }
 
 // Plano curvado: o ramo cai em arco e as laterais descem um pouco
-function makeFrondGeometry() {
-  const geo = new THREE.PlaneGeometry(1, 1, 6, 10);
+function makeFrondGeometry(light = false) {
+  const geo = light ? new THREE.PlaneGeometry(1, 1, 2, 5) : new THREE.PlaneGeometry(1, 1, 6, 10);
   geo.translate(0, 0.5, 0);
   const pos = geo.attributes.position;
   for (let i = 0; i < pos.count; i++) {
@@ -515,7 +515,8 @@ function Branches() {
   const low = useContext(LowQuality);
   const ref = useRef();
   const texture = useMemo(() => makeFrondTexture(), []);
-  const geometry = useMemo(() => makeFrondGeometry(), []);
+  const projectorMode = useContext(ProjectorQuality);
+  const geometry = useMemo(() => makeFrondGeometry(projectorMode), [projectorMode]);
   const depthMaterial = useMemo(
     () =>
       new THREE.MeshDepthMaterial({
@@ -878,7 +879,7 @@ function FairyLights({ strand = 1, custom = null }) {
 
       {/* lâmpada */}
       <instancedMesh ref={bulbsRef} args={[undefined, undefined, count]}>
-        <sphereGeometry args={[bulbSize, 10, 10]} />
+        <sphereGeometry args={projector ? [bulbSize, 6, 5] : [bulbSize, 10, 10]} />
         <meshBasicMaterial toneMapped={false} />
       </instancedMesh>
 
@@ -1575,11 +1576,12 @@ function makeSnowGrainTexture() {
 }
 
 function Ground() {
+  const projector = useContext(ProjectorQuality);
   const grain = useMemo(() => makeSnowGrainTexture(), []);
 
   const geometry = useMemo(() => {
     const size = 44;
-    const seg = 220;
+    const seg = projector ? 110 : 220;
     const geo = new THREE.PlaneGeometry(size, size, seg, seg);
     geo.rotateX(-Math.PI / 2);
     const pos = geo.attributes.position;
@@ -1601,7 +1603,7 @@ function Ground() {
     geo.setAttribute("color", new THREE.BufferAttribute(colors, 3));
     geo.computeVertexNormals();
     return geo;
-  }, []);
+  }, [projector]);
 
   return (
     <mesh geometry={geometry} receiveShadow>
@@ -1957,6 +1959,25 @@ function FrameLimiter({ fps = 30 }) {
   return null;
 }
 
+/* ---------- Medidor de quadros por segundo (abra com ?fps na URL) ---------- */
+
+function FpsProbe({ tier }) {
+  const frames = useRef(0);
+  const last = useRef(performance.now());
+  useFrame(() => {
+    frames.current++;
+    const now = performance.now();
+    if (now - last.current >= 1000) {
+      const fps = Math.round((frames.current * 1000) / (now - last.current));
+      const el = document.getElementById("fps-meter");
+      if (el) el.textContent = `${fps} fps · modo ${tier}`;
+      frames.current = 0;
+      last.current = now;
+    }
+  });
+  return null;
+}
+
 /* ---------- Cena ---------- */
 
 export default function ChristmasScene() {
@@ -1967,13 +1988,33 @@ export default function ChristmasScene() {
 
   const low = tier !== "alta";
   const projector = tier === "projetor";
-  // no projetor desenha em no máximo ~720p e deixa a tela ampliar (bem mais leve em TVs 1080p/4K)
-  const projectorDpr = typeof window !== "undefined" ? Math.min(1, 1280 / window.innerWidth) : 1;
+  // no projetor desenha em no máximo ~960x540 e deixa a tela ampliar: a projeção já suaviza a imagem
+  const projectorDpr = typeof window !== "undefined" ? Math.min(1, 960 / window.innerWidth) : 1;
+  const showFps = typeof window !== "undefined" && new URLSearchParams(window.location.search).has("fps");
 
   return (
     <LowQuality.Provider value={low}>
       <ProjectorQuality.Provider value={projector}>
       <div className="scene">
+        {showFps && (
+          <div
+            id="fps-meter"
+            style={{
+              position: "fixed",
+              top: 12,
+              left: 12,
+              zIndex: 10,
+              padding: "6px 10px",
+              borderRadius: 6,
+              background: "rgba(0,0,0,0.55)",
+              color: "#fff",
+              font: "600 18px system-ui, sans-serif",
+              pointerEvents: "none",
+            }}
+          >
+            medindo…
+          </div>
+        )}
         <Canvas
           key={projector ? "canvas-projector" : "canvas"}
           shadows={projector ? false : low ? true : "soft"}
@@ -1983,6 +2024,7 @@ export default function ChristmasScene() {
           gl={{ antialias: projector, powerPreference: "high-performance" }}
         >
           {projector && <FrameLimiter fps={30} />}
+          {showFps && <FpsProbe tier={tier} />}
 
           {/* se a taxa de quadros cair, desce um nível automaticamente */}
           {tier === "alta" && <PerformanceMonitor onDecline={() => setTier("leve")} />}
